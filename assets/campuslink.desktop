@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=CampusLink
+GenericName=File Transfer
+GenericName[zh_CN]=文件传输
+Comment=Transfer files via LAN, browser links and SFTP
+Comment[zh_CN]=局域网快传、浏览器分享与 SFTP 文件传输
+Exec=/usr/bin/campuslink
+TryExec=/usr/bin/campuslink
+Icon=campuslink
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=LAN;SFTP;SSH;Share;
+Keywords[zh_CN]=快传;分享;校园网;SFTP;SSH;
+StartupWMClass=CampusLink
