@@ -113,7 +113,17 @@ test(
     }
     await assert.rejects(api.connect(h, 'test'))
     trusted = true
-    const listing = await api.connect(h, 'test')
+    const { login } = require('../app/vault.cjs')
+    const records = new Map()
+    const vault = {
+      get: (key) => records.get(key),
+      put: (key, value) => records.set(key, value),
+      remove: (key) => records.delete(key),
+    }
+    const cfg = { keys: { [h.host + ':' + h.port]: 'test-fingerprint' } }
+    await login(api, vault, cfg, h, { secret: 'test', remember: true })
+    api.disconnect(h.id)
+    const listing = await login(api, vault, cfg, h, { useSaved: true, remember: true })
     assert.equal(listing.dir, await fs.realpath(remote))
     async function transfer(upload, p, dir) {
       api.enqueue('id', upload, [p], dir)
@@ -122,6 +132,33 @@ test(
       assert.equal(task.status, 'done', task.error)
     }
     await transfer(true, src, remote)
+    const { SyncFolders } = require('../app/sync.cjs')
+    const root = await fs.realpath(await fs.mkdtemp(path.join(d, 'sync-')))
+    const sync = new SyncFolders(
+      {},
+      tasks,
+      () => {},
+      async () => [root],
+    )
+    await sync.discover()
+    await fs.writeFile(path.join(remote, '训练', '.hidden'), 'test data')
+    const finished = new Promise((resolve) => {
+      tasks.change = resolve
+    })
+    await sync.transfer({ id: h.id, root, paths: [path.join(remote, '训练')], dir: root, upload: true }, api)
+    const saved = await finished
+    assert.equal(saved.status, 'done', saved.error)
+    assert.match(saved.route, /Google Drive 同步目录/)
+    assert.deepEqual(await fs.readFile(path.join(root, '训练', 'a.dat')), Buffer.alloc(128000, 42))
+    assert.deepEqual(await fs.readdir(path.join(root, '训练')), ['a.dat'])
+    assert.match(saved.route, /隐藏项目/)
+    const dir = listing.dir
+    await api.edit(h.id, { dir, action: 'mkdir', name: '测试空目录' })
+    await assert.rejects(api.edit(h.id, { dir, action: 'trash', names: ['训练'] }), /空目录/)
+    await assert.rejects(api.edit(h.id, { dir, action: 'trash', names: ['../local'] }))
+    await fs.writeFile(path.join(dir, '临时文件'), 'file')
+    await api.edit(h.id, { dir, action: 'trash', names: ['临时文件', '测试空目录'] })
+    assert.deepEqual(await fs.readdir(dir), ['训练'])
     await transfer(false, path.join(remote, '训练'), local)
     assert.deepEqual(await fs.readFile(path.join(local, '训练 (1)', 'a.dat')), Buffer.alloc(128000, 42))
   },

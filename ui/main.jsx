@@ -27,9 +27,12 @@ import {
   Radio,
   LoaderCircle,
   HardDrive,
+  Cloud,
 } from 'lucide-react'
 import { api, Button, Modal, Field, FileList, FolderArt, History, Task, fmt } from './common'
 import { ServerPage } from './servers'
+import { CloudPage } from './sync'
+import { Wallpaper } from './wallpaper'
 import './theme.css'
 
 const pages = [
@@ -38,6 +41,7 @@ const pages = [
   ['浏览器分享', Link2],
   ['传输任务', ArrowDownUp],
   ['设置', Settings2],
+  ['Google Drive', Cloud],
 ]
 const modes = { hidden: '隐身', trusted: '仅可信设备', all: '所有人可见' }
 function App() {
@@ -108,7 +112,9 @@ function App() {
         className={'nav ' + (page === i ? 'selected' : '')}
         onClick={() => go(i)}
       >
-        <Icon />
+        <span className="navIcon">
+          <Icon />
+        </span>
         <span>{name}</span>
         {i === 3 && !!active.length && <i>{active.length}</i>}
       </button>
@@ -116,7 +122,17 @@ function App() {
   }
   const props = { s, go, show, run, act, toast, modal, files, select, chosen, choose, page }
   return (
-    <div className={'app ' + s.platform}>
+    <div
+      className={'app ' + s.platform}
+      onPointerMove={(e) => {
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+        const el = e.target.closest('button:not(.flat),.drop,.cloudSetup')
+        if (!el) return
+        const box = el.getBoundingClientRect()
+        el.style.setProperty('--shine', ((e.clientX - box.left) / box.width) * 100 + '%')
+      }}
+    >
+      <Wallpaper />
       <aside>
         <div className="brand">
           <span className="logo">
@@ -124,7 +140,7 @@ function App() {
           </span>
           CampusLink
         </div>
-        <nav>{[0, 1, 2, 3].map(nav)}</nav>
+        <nav>{[0, 1, 2, 5, 3].map(nav)}</nav>
         <div className="favorites">
           <div className="line">
             <small>常用服务器</small>
@@ -175,7 +191,7 @@ function App() {
       <main>
         <header className="line">
           <h1>{pages[page][0]}</h1>
-          <div className="row">
+          <div className="row toolbar">
             {page === 0 && (
               <Button icon={cfg.visibility === 'hidden' ? EyeOff : Wifi} onClick={() => show('network')}>
                 <span>
@@ -195,10 +211,11 @@ function App() {
         <div key={page} className="content">
           {(page === 0 || page === 2) && <SendPage {...props} />}
           {page === 1 && <ServerPage {...props} saved={saved} />}
+          {page === 5 && <CloudPage {...props} />}
           {page === 3 && <History {...props} tasks={s.tasks} />}
           {page === 4 && <Settings {...props} />}
         </div>
-        {page < 3 && active.length > 0 && (
+        {(page < 3 || page === 5) && active.length > 0 && (
           <section className="dock glass">
             <div className="line">
               <b>当前传输 · {active.length}</b>
@@ -409,8 +426,8 @@ function SendPage({ s, page, files, select, modal, show, run, act, toast, chosen
         {!files.length ? (
           <>
             <FolderArt />
-            <h2>{over ? '松开以添加文件' : '拖放文件或文件夹到这里'}</h2>
-            <p>{web ? '生成临时链接，对方用浏览器就能下载' : '选择文件后，点选附近的设备发送'}</p>
+            <h2>{over ? '松开以添加文件' : '将文件拖放到这里'}</h2>
+            <p>{web ? '生成临时链接，对方用浏览器就能下载' : '支持文件与文件夹，选择附近设备即可发送'}</p>
           </>
         ) : (
           <>
@@ -689,17 +706,39 @@ function Settings({ s, run, toast, act, show }) {
           <input type="checkbox" checked={cfg.notify} onChange={(e) => update('notify', e.target.checked)} />
           窗口在后台时通知收件请求与传输完成
         </label>
-        <Button
-          style="primary self"
-          onClick={() =>
-            run(async () => {
-              await api('prefs', cfg)
-              toast('设置已保存')
-            })
-          }
-        >
-          保存设置
-        </Button>
+        <div className="stack surface">
+          <label>
+            <input
+              type="checkbox"
+              checked={cfg.minimizeOnClose}
+              onChange={(e) => update('minimizeOnClose', e.target.checked)}
+            />
+            点击关闭按钮时最小化到后台
+          </label>
+          <p>
+            {cfg.minimizeOnClose
+              ? '传输、接收和浏览器分享会继续运行。可从' +
+                (s.platform === 'darwin' ? '程序坞或菜单栏' : '任务栏或系统托盘') +
+                '恢复窗口。'
+              : '点击关闭按钮将退出应用。'}
+          </p>
+        </div>
+        <div className="line">
+          <Button
+            style="primary self"
+            onClick={() =>
+              run(async () => {
+                await api('prefs', cfg)
+                toast('设置已保存')
+              })
+            }
+          >
+            保存设置
+          </Button>
+          <Button style="flat danger" onClick={() => api('quit')}>
+            退出 CampusLink
+          </Button>
+        </div>
       </section>
       <section className="glass panel stack">
         <h2>可信设备</h2>

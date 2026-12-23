@@ -1,4 +1,20 @@
-const { app, BrowserWindow, dialog, ipcMain, shell, clipboard, Notification, Menu } = require('electron')
+const { Vault, login, sshKey } = require('./vault.cjs')
+const { Google } = require('./google.cjs')
+const { SyncFolders, editLocal } = require('./sync.cjs')
+const { Drive } = require('./drive.cjs')
+const {
+  app,
+  safeStorage,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  shell,
+  clipboard,
+  Notification,
+  Menu,
+  Tray,
+  nativeImage,
+} = require('electron')
 const fs = require('node:fs'),
   os = require('node:os'),
   path = require('node:path'),
@@ -11,11 +27,34 @@ const check = process.argv.includes('--check-startup')
 const smoke = check || (!app.isPackaged && process.env.CAMPUS_UI_TEST === '1')
 if (smoke) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'campus-ui-')))
 let win,
+  tray,
   lan,
   web,
   ssh,
+  google,
   tmp,
   quitting = false
+function restoreWindow() {
+  if (!win || win.isDestroyed() || quitting) return
+  if (process.platform === 'darwin' && app.isHidden()) app.show()
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+function installTray() {
+  const icon = nativeImage.createFromPath(path.join(__dirname, '../dist/CampusLink.png'))
+  if (icon.isEmpty()) throw Error('缺少托盘图标')
+  tray = new Tray(icon.resize({ width: process.platform === 'darwin' ? 20 : 32 }))
+  tray.setToolTip('CampusLink')
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '显示 CampusLink', click: restoreWindow },
+      { type: 'separator' },
+      { label: '退出 CampusLink', click: () => app.quit() },
+    ]),
+  )
+  if (process.platform !== 'darwin') tray.on('click', restoreWindow)
+}
 function ips() {
   if (smoke) return ['127.0.0.1']
   const addresses = Object.entries(os.networkInterfaces()).flatMap(([name, rows]) =>
@@ -33,6 +72,7 @@ async function boot() {
     name: os.hostname().replace(/\.local$/, ''),
     save: path.join(app.getPath('downloads'), 'CampusLink'),
     notify: true,
+    minimizeOnClose: true,
     conflict: 'copy',
     trusted: {},
     hosts: [],
@@ -52,15 +92,21 @@ async function boot() {
       .filter((t) => t.status === 'done')
       .slice(0, 80)
     save()
-    if (t?.status === 'done' && cfg.notify && !win?.isFocused() && Notification.isSupported())
-      new Notification({ title: '传输完成', body: t.name }).show()
+    if (t?.status === 'done' && cfg.notify && !win?.isFocused() && Notification.isSupported()) {
+      const notice = new Notification({
+        title: t.kind === 'sync' ? '同步目录写入完成，请在 Google Drive 查看同步状态' : '传输完成',
+        body: t.name,
+      })
+      notice.on('click', restoreWindow)
+      notice.show()
+    }
   })
   const pair = await identity(data)
   lan = new Lan(pair, cfg, tasks, tmp, save)
   lan.onInvite = () => {
     if (cfg.notify && !win?.isFocused() && Notification.isSupported()) {
       const notice = new Notification({ title: 'CampusLink', body: '收到文件请求，请打开收件箱确认。' })
-      notice.on('click', () => win?.show())
+      notice.on('click', restoreWindow)
       notice.show()
     }
   }
@@ -87,18 +133,70 @@ async function boot() {
     save()
     return true
   })
+  const vault = new Vault(path.join(data, 'vault'), safeStorage)
+  google = new Google(vault, (url) => shell.openExternal(url))
+  const drive = new Drive(google, tasks, cfg)
+  const sync = new SyncFolders(cfg, tasks, save, smoke ? async () => [] : undefined)
   const api = {
+    syncRoots: () => sync.discover(),
+    syncSelect: (root) => sync.select(root),
+    syncPick: async () => {
+      const { filePaths } = await dialog.showOpenDialog(win, {
+        title: '选择 Google Drive 桌面端已同步的文件夹',
+        properties: ['openDirectory'],
+      })
+      if (!filePaths.length) return null
+      return sync.select(filePaths[0], true)
+    },
+    syncList: (opts) => sync.list(opts),
+    syncTransfer: (opts) => sync.transfer(opts, ssh),
+    fileEdit: async (opts) => {
+      if (opts.id) return ssh.edit(opts.id, opts)
+      if (opts.root) await sync.check(opts.root, opts.dir)
+      return editLocal(opts, (file) => shell.trashItem(file))
+    },
+    driveConfig: async () => {
+      const { filePaths } = await dialog.showOpenDialog(win, {
+        title: '导入 Google 桌面应用 OAuth 配置',
+        properties: ['openFile'],
+        filters: [{ name: '桌面 OAuth 客户端', extensions: ['json'] }],
+      })
+      if (!filePaths.length) return false
+      const file = filePaths[0]
+      if (fs.statSync(file).size > 65536) throw Error('文件过大，请选择桌面 OAuth 配置')
+      await google.configure(fs.readFileSync(file, 'utf8'))
+      return true
+    },
+    driveGuide: () =>
+      shell.openExternal('https://console.cloud.google.com/apis/library/drive.googleapis.com'),
+    driveClients: () => shell.openExternal('https://console.cloud.google.com/auth/clients'),
+    driveConnect: () => google.connect(),
+    driveCancel: () => google.cancel(),
+    driveLogout: (forget) => {
+      if (tasks.items.some((t) => t.kind === 'drive' && ['running', 'paused', 'waiting'].includes(t.status)))
+        throw Error('请先完成或取消 Google Drive 传输')
+      google.logout()
+      if (forget) vault.remove('google-client')
+    },
+    driveAbout: () => drive.about(),
+    driveList: (dir) => drive.list(dir),
+    driveTransfer: (request) => drive.enqueue(request),
+    driveEdit: (request) => drive.edit(request),
+    forgetPassword: (id) => vault.remove(sshKey({ id })),
+
     state: () => ({
       platform: process.platform,
+      drive: google.state(),
       config: {
         name: cfg.name,
         save: cfg.save,
         notify: cfg.notify,
+        minimizeOnClose: cfg.minimizeOnClose,
         conflict: cfg.conflict,
         visibility: cfg.visibility,
         until: cfg.until,
         trusted: cfg.trusted,
-        hosts: cfg.hosts,
+        hosts: cfg.hosts.map((h) => ({ ...h, hasPassword: h.auth === 'password' && vault.has(sshKey(h)) })),
       },
       ips: ips(),
       port: lan.port,
@@ -113,12 +211,13 @@ async function boot() {
     refresh: () => {
       lan.browser?.update()
     },
-    prefs: ({ name, save: dir, conflict, notify }) => {
+    prefs: ({ name, save: dir, conflict, notify, minimizeOnClose = cfg.minimizeOnClose }) => {
       if (!name.trim() || !path.isAbsolute(dir)) throw Error('请检查设备名与保存目录')
-      Object.assign(cfg, { name: name.trim().slice(0, 48), save: dir, conflict, notify })
+      Object.assign(cfg, { name: name.trim().slice(0, 48), save: dir, conflict, notify, minimizeOnClose })
       save()
       lan.advertise()
     },
+    quit: () => app.quit(),
     visibility: (mode) => {
       cfg.visibility = mode
       cfg.until = Date.now() + 600000
@@ -170,10 +269,11 @@ async function boot() {
     disconnect: (id) => ssh.disconnect(id),
     deleteHost: (id) => {
       ssh.disconnect(id)
+      vault.remove(sshKey({ id }))
       cfg.hosts = cfg.hosts.filter((h) => h.id !== id)
       save()
     },
-    connect: async ({ profile, secret }) => {
+    connect: async ({ profile, secret, remember, useSaved }) => {
       const { host, name, user, path: dir, key, auth, id } = profile,
         port = Number(profile.port)
       if (!host?.trim() || !user?.trim() || !Number.isInteger(port) || port < 1 || port > 65535)
@@ -188,7 +288,7 @@ async function boot() {
         id: id || randomUUID(),
         port,
       }
-      const listing = await ssh.connect(h, secret)
+      const listing = await login(ssh, vault, cfg, h, { secret, remember, useSaved })
       cfg.hosts = [h, ...cfg.hosts.filter((x) => x.id !== h.id)]
       save()
       return { id: h.id, listing }
@@ -233,27 +333,64 @@ async function boot() {
   win.webContents.on('will-attach-webview', (e) => e.preventDefault())
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
-      ...(mac ? [{ role: 'appMenu' }] : []),
+      ...(mac
+        ? [{ role: 'appMenu' }]
+        : [
+            {
+              label: '文件',
+              submenu: [{ label: '退出 CampusLink', accelerator: 'Ctrl+Q', click: () => app.quit() }],
+            },
+          ]),
       { role: 'editMenu' },
       { role: 'windowMenu' },
     ]),
   )
-  win.on('close', (e) => {
+  if (!check) {
+    try {
+      installTray()
+    } catch (e) {
+      // Some Linux desktops have no tray. A minimized window remains in the taskbar.
+      console.warn('系统托盘不可用', e.message)
+    }
+  }
+  app.on('activate', restoreWindow)
+  win.on('session-end', () => {
+    quitting = true
+  })
+  app.on('before-quit', (e) => {
+    if (quitting) return
     if (
-      !smoke &&
-      !quitting &&
-      (web.active || tasks.items.some((t) => ['running', 'paused', 'waiting'].includes(t.status)))
+      web.active ||
+      web.preparing ||
+      tasks.items.some((t) => ['running', 'paused', 'waiting'].includes(t.status))
     ) {
+      restoreWindow()
       if (
         dialog.showMessageBoxSync(win, {
           type: 'warning',
-          message: '关闭将中断传输和分享',
-          buttons: ['继续使用', '退出'],
+          message: '退出将中断传输和分享',
+          detail: '如需继续传输，请选择「取消」并最小化窗口。',
+          buttons: ['取消', '退出'],
+          defaultId: 0,
           cancelId: 0,
-        }) === 0
-      )
+        }) !== 1
+      ) {
         e.preventDefault()
-      else quitting = true
+        return
+      }
+    }
+    quitting = true
+  })
+  win.on('close', (e) => {
+    if (quitting) return
+    e.preventDefault()
+    if (!cfg.minimizeOnClose) {
+      // Start a normal quit after the current native close event has finished.
+      setImmediate(() => app.quit())
+    } else if (mac && win.isFullScreen()) {
+      app.hide()
+    } else {
+      win.minimize()
     }
   })
 
@@ -270,16 +407,13 @@ async function boot() {
     console.log('CampusLink startup OK')
     app.quit()
   } else if (smoke) {
-    await require('../scripts/smoke.cjs')(win)
+    await require('../scripts/smoke.cjs')(win, tray)
     app.quit()
   } else win.show()
 }
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
-  app.on('second-instance', () => {
-    win?.show()
-    win?.focus()
-  })
+  app.on('second-instance', restoreWindow)
   app
     .whenReady()
     .then(boot)
@@ -290,6 +424,8 @@ else {
     })
   app.on('window-all-closed', () => app.quit())
   app.on('will-quit', () => {
+    tray?.destroy()
+    google?.cancel()
     lan?.close()
     web?.stop()
     if (ssh) for (const id of ssh.connections.keys()) ssh.disconnect(id)

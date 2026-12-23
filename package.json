@@ -3,9 +3,9 @@
   "productName": "CampusLink",
   "desktopName": "campuslink.desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0",
   "main": "app/main.cjs",
-  "description": "校园网快传、浏览器分享与 SFTP 桌面客户端",
+  "description": "校园网快传、浏览器分享、Google Drive 与 SFTP 桌面客户端",
   "scripts": {
     "build": "node scripts/build.cjs",
     "start": "npm run build && electron .",

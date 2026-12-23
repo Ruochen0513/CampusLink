@@ -25,7 +25,13 @@ async function publish(tmp, dir, name, conflict) {
   for (let i = 0; i < 1000; i++) {
     const target = path.join(dir, renamed(validName(name), i))
     try {
-      await f.link(tmp, target)
+      // Drive File Provider and virtual disks may not support hard links.
+      try {
+        await f.link(tmp, target)
+      } catch (e) {
+        if (!['EPERM', 'EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EINVAL'].includes(e.code)) throw e
+        await f.copyFile(tmp, target, fs.constants.COPYFILE_EXCL)
+      }
     } catch (e) {
       if (e.code !== 'EEXIST') throw e
       if (conflict === 'skip') {

@@ -20,6 +20,7 @@ packager({
         ? 'assets/CampusLink.icns'
         : 'assets/CampusLink.ico',
   ignore: [
+    /(^|\/)(client_secret[^/]*|credentials)\.json$|(^|\/)\.env/i,
     /^\/(ui|tests|scripts|assets|release|docs|\.prettierrc|\.test-[^/]*|\.git[^/]*)(\/|$)/,
     /^\/node_modules\/(react|react-dom|scheduler|lucide-react)(\/|$)/,
   ],

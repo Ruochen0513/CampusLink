@@ -1,34 +1,28 @@
-import { useState, useEffect, useRef } from 'react'
-import {
-  Server,
-  Plus,
-  ArrowRight,
-  ArrowLeft,
-  ArrowUp,
-  FolderOpen,
-  RefreshCw,
-  Settings2,
-  Unplug,
-  Eye,
-  EyeOff,
-  Trash2,
-  Monitor,
-  Check,
-  ChevronRight,
-} from 'lucide-react'
-import { api, Button, Modal, Field, FileIcon, fmt } from './common'
-const defaults = { name: '', host: '', user: '', path: '.', port: 22, auth: 'agent', key: '' }
+import { useState, useEffect } from 'react'
+import { CloudUpload, Server, Plus, FolderOpen, Settings2, Unplug, Eye, EyeOff, Trash2 } from 'lucide-react'
+import { SaveToDrive } from './sync'
+import { Panes, FileTools } from './panes'
+import { api, Button, Modal, Field } from './common'
+const defaults = { name: '', host: '', user: '', path: '.', port: 22, auth: 'password', key: '' }
 export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
+  const [source, setSource] = useState(null)
   const cfg = s.config,
     [host, setHost] = useState(''),
     [profile, edit] = useState(defaults),
-    [secret, setSecret] = useState('')
+    [secret, setSecret] = useState(''),
+    [remember, setRemember] = useState(false)
   const [local, left] = useState(null),
     [remote, right] = useState(null),
     [selection, select] = useState([[], []]),
     [hidden, toggle] = useState(false)
   const current = cfg.hosts.find((h) => h.id === host)
-  const drag = useRef(null)
+  const previous = cfg.hosts.find((h) => h.id === profile.id)
+  const savedPassword =
+    previous?.hasPassword &&
+    profile.auth === 'password' &&
+    profile.host.trim() === previous.host &&
+    Number(profile.port) === previous.port &&
+    profile.user.trim() === previous.user
   const connected = s.connected.includes(host)
   const dismiss = () => {
     show('')
@@ -36,6 +30,7 @@ export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
   }
   const open = (h) => {
     edit(h || defaults)
+    setRemember(!!h?.hasPassword)
     setSecret('')
     show('host')
   }
@@ -52,6 +47,7 @@ export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
         setHost(h.id)
         select([[], []])
       })
+    else if (h.hasPassword) connect(h)
     else open(h)
   }
   useEffect(() => {
@@ -70,23 +66,34 @@ export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
       ;(i ? right : left)(x)
       select((prev) => prev.map((set, k) => (k === i ? [] : set)))
     })
-  const complete = s.tasks.filter((t) => t.kind === 'sftp' && t.status === 'done').length
+  const complete = s.tasks
+    .filter((t) => ['sftp', 'sync'].includes(t.kind) && t.status === 'done')
+    .map((t) => t.id)
+    .join(',')
   useEffect(() => {
     if (connected && remote && local) {
       load(0, local.dir)
       load(1, remote.dir)
     }
   }, [complete])
-  const connect = () =>
+  const connect = (quick) =>
     run(
       async () => {
-        const { listing, id } = await api('connect', { profile, secret })
+        const { listing, id } = await api(
+          'connect',
+          quick
+            ? { profile: quick, secret: '', useSaved: true, remember: true }
+            : { profile, secret, remember, useSaved: !!savedPassword },
+        ).catch((e) => {
+          if (quick) open(quick)
+          throw e
+        })
         setHost(id)
         right(listing)
         select([[], []])
         dismiss()
       },
-      '正在连接 ' + profile.host + '…',
+      '正在连接 ' + (quick || profile).host + '…',
     )
   const move = (i, paths = selection[i]) =>
     run(async () => {
@@ -98,115 +105,7 @@ export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
   const field = (label, key, o = {}) => (
     <Field label={label} value={profile[key]} onChange={(e) => update(key, e.target.value)} {...o} />
   )
-  const pane = (i, listing) => {
-    const selected = selection[i],
-      rows = listing.rows.filter((x) => hidden || !x.name.startsWith('.'))
-    return (
-      <section
-        className="explorer glass"
-        onDragOver={(e) => {
-          e.preventDefault()
-          if (drag.current?.side !== i) e.currentTarget.classList.add('over')
-        }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove('over')
-        }}
-        onDrop={(e) => {
-          e.preventDefault()
-          e.currentTarget.classList.remove('over')
-          const item = drag.current
-          drag.current = null
-          if (item) {
-            if (item.side !== i) move(item.side, item.paths)
-          } else if (i) move(0, window.campus.paths([...e.dataTransfer.files]))
-        }}
-      >
-        <div className="line">
-          <h3 className="row">
-            {i ? <Server size={17} /> : <Monitor size={17} />}
-            {i ? '服务器' : '本机'}
-          </h3>
-          <Button
-            icon={i ? ArrowLeft : ArrowRight}
-            disabled={!selected.length}
-            style={selected.length ? 'primary' : ''}
-            onClick={() => move(i)}
-          >
-            {i ? '下载' : '上传'}
-            {selected.length ? ' ' + selected.length : ''}
-          </Button>
-        </div>
-        <div className="row crumb tight">
-          <Button style="flat" icon={ArrowUp} title="上级目录" onClick={() => load(i, listing.parent)} />
-          <input
-            key={listing.dir}
-            defaultValue={listing.dir}
-            title={listing.dir}
-            aria-label={i ? '远程目录' : '本地目录'}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') load(i, e.target.value)
-            }}
-          />
-          <Button style="flat" icon={RefreshCw} title="刷新" onClick={() => load(i, listing.dir)} />
-        </div>
-        <div className="line caption">
-          <small>名称</small>
-          <small>大小</small>
-        </div>
-        <div className="entries">
-          {rows.map((x, k) => {
-            const checked = selected.includes(x.path)
-            return (
-              <div
-                className={'entry row ' + (checked ? 'checked' : '')}
-                key={x.path}
-                draggable
-                onDragStart={(e) => {
-                  drag.current = { side: i, paths: checked ? selected : [x.path] }
-                  e.dataTransfer.setData('text/plain', x.name)
-                  e.dataTransfer.effectAllowed = 'copy'
-                }}
-                onDragEnd={() => {
-                  drag.current = null
-                }}
-              >
-                <button
-                  className="row grow"
-                  title={x.name}
-                  onDoubleClick={() => x.dir && load(i, x.path)}
-                  onClick={(e) => {
-                    let next
-                    if (e.shiftKey && selected.length) {
-                      const idx = Math.max(
-                        0,
-                        rows.findIndex((y) => y.path === selected[0]),
-                      )
-                      next = rows.slice(Math.min(idx, k), Math.max(idx, k) + 1).map((y) => y.path)
-                    } else if (e.metaKey || e.ctrlKey)
-                      next = checked ? selected.filter((y) => y !== x.path) : [...selected, x.path]
-                    else next = [x.path]
-                    select(i ? [[], next] : [next, []])
-                  }}
-                >
-                  <FileIcon item={x} />
-                  <span className="cut grow">{x.name}</span>
-                  {checked && <Check size={14} />}
-                  <small>{x.dir ? '' : fmt(x.size)}</small>
-                </button>
-                {x.dir && (
-                  <Button icon={ChevronRight} style="flat" title="进入目录" onClick={() => load(i, x.path)} />
-                )}
-              </div>
-            )
-          })}
-          {!rows.length && <p className="empty">文件夹为空</p>}
-        </div>
-        <small>
-          {rows.length} 项 · 已选 {selected.length} 项
-        </small>
-      </section>
-    )
-  }
+
   return (
     <>
       <div className="line">
@@ -228,6 +127,26 @@ export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
           )}
         </div>
         <div className="row">
+          {connected && remote && (
+            <Button
+              style={selection[1].length ? 'primary' : ''}
+              icon={CloudUpload}
+              disabled={!selection[1].length && remote.dir === '/'}
+              title={selection[1].length ? '保存选中项目到同步目录' : '保存当前服务器目录到同步目录'}
+              onClick={() => {
+                setSource({
+                  id: host,
+                  server: current.name,
+                  hasFolder:
+                    !selection[1].length || remote.rows.some((x) => x.dir && selection[1].includes(x.path)),
+                  paths: selection[1].length ? selection[1] : [remote.dir],
+                })
+                show('saveDrive')
+              }}
+            >
+              存入云盘{selection[1].length ? ' · ' + selection[1].length : ''}
+            </Button>
+          )}
           {connected && (
             <Button
               title={hidden ? '隐藏点文件' : '显示点文件'}
@@ -245,11 +164,28 @@ export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
       </div>
       {connected && local && remote ? (
         <>
-          <div className="panes">
-            {pane(0, local)}
-            {pane(1, remote)}
-          </div>
-          <small>双击进入目录 · 在路径栏输入路径并按回车 · 支持多选和跨栏拖放</small>
+          <Panes
+            {...{ local, remote, selection, select, hidden, load, move }}
+            tools={(i, listing, selected) => (
+              <FileTools
+                {...{ listing, selected, run, toast }}
+                scope={i ? '服务器 · ' + current.name : '本机'}
+                id={i ? host : undefined}
+                refresh={() => load(i, listing.dir)}
+              />
+            )}
+          />
+          {modal === 'saveDrive' && source && (
+            <SaveToDrive
+              {...{ source, run, toast }}
+              close={dismiss}
+              done={() => {
+                select([[], []])
+                dismiss()
+              }}
+            />
+          )}
+          <small>选中服务器文件或目录后可存入云盘。未选中时，保存当前服务器目录。</small>
         </>
       ) : (
         <section className="glass panel">
@@ -276,6 +212,8 @@ export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
                     {h.user}@{h.host} · {h.port}
                   </p>
                 </div>
+                {h.hasPassword && <small>密码已保存</small>}
+                <Button title="编辑服务器" icon={Settings2} style="flat" onClick={() => open(h)} />
                 <Button onClick={() => init(h)}>连接</Button>
                 <Button
                   title="删除连接"
@@ -293,7 +231,7 @@ export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
       )}
       {modal === 'delete' && (
         <Modal title="移除已保存的连接？" close={dismiss}>
-          <p>将移除 {profile.name} 的连接配置，服务器上的文件不受影响。</p>
+          <p>将移除 {profile.name} 的连接配置，同时清除已保存的密码。服务器上的文件不受影响。</p>
           <Button
             style="danger"
             onClick={() => {
@@ -322,7 +260,7 @@ export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
                   update('auth', e.target.value)
                 }}
               >
-                <option value="agent">SSH Agent</option>
+                <option value="agent">密钥代理 (SSH Agent)</option>
                 <option value="key">私钥文件</option>
                 <option value="password">密码</option>
               </select>
@@ -349,18 +287,73 @@ export function ServerPage({ s, go, modal, show, run, act, toast, saved }) {
               label={profile.auth === 'key' ? '密钥口令（可选）' : '密码'}
               type="password"
               autoComplete="off"
+              placeholder={
+                savedPassword
+                  ? '已保存，留空沿用原密码'
+                  : '请输入' + (profile.auth === 'key' ? '密钥口令（可选）' : '密码')
+              }
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  profile.host &&
+                  profile.user &&
+                  (secret || savedPassword || profile.auth === 'key')
+                )
+                  connect()
+              }}
               value={secret}
               onChange={(e) => setSecret(e.target.value)}
             />
           )}
+          {profile.auth === 'password' && (
+            <div className="line remember">
+              <label>
+                <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+                在此设备上保存密码
+              </label>
+              {previous?.hasPassword && (
+                <Button
+                  style="flat danger"
+                  onClick={() =>
+                    run(async () => {
+                      await api('forgetPassword', profile.id)
+                      setRemember(false)
+                      toast('已清除保存的密码')
+                    })
+                  }
+                >
+                  忘记密码
+                </Button>
+              )}
+            </div>
+          )}
+          {profile.auth === 'agent' && (
+            <p>
+              SSH Agent 是本机的密钥代理。它用已加载的私钥完成登录。如果平时输入服务器密码，请选择「密码」。
+            </p>
+          )}
           {field('默认远程目录', 'path')}
-          <small>首次连接请核对主机指纹。仅成功连接后保存配置，不保存密码和密钥口令。</small>
+          <small>
+            首次连接请核对主机指纹。
+            {profile.auth === 'password'
+              ? remember
+                ? '登录成功后使用系统密钥库加密保存密码。'
+                : previous?.hasPassword
+                  ? '连接成功后会清除已保存的密码。'
+                  : '密码仅用于本次连接。'
+              : '密钥口令不会保存。'}
+          </small>
           <div className="line">
             <Button onClick={dismiss}>取消</Button>
             <Button
               style="primary"
-              disabled={!profile.host || !profile.user || (profile.auth === 'key' && !profile.key)}
-              onClick={connect}
+              disabled={
+                !profile.host ||
+                !profile.user ||
+                (profile.auth === 'password' && !secret && !savedPassword) ||
+                (profile.auth === 'key' && !profile.key)
+              }
+              onClick={() => connect()}
             >
               连接并保存
             </Button>

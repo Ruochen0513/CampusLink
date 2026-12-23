@@ -99,9 +99,9 @@ export function FolderArt() {
           <stop offset="1" stopColor="#2162df" />
         </linearGradient>
         <linearGradient id="face" x2=".18" y2="1">
-          <stop stopColor="#c3ecff" stopOpacity=".96" />
-          <stop offset=".42" stopColor="#73bcff" stopOpacity=".87" />
-          <stop offset="1" stopColor="#4587f9" stopOpacity=".97" />
+          <stop stopColor="#baf4ff" stopOpacity=".72" />
+          <stop offset=".42" stopColor="#5fb3ff" stopOpacity=".60" />
+          <stop offset="1" stopColor="#146afe" stopOpacity=".94" />
         </linearGradient>
         <linearGradient id="rim" x2=".5" y2="1">
           <stop stopColor="#fff" />
@@ -112,8 +112,8 @@ export function FolderArt() {
           <stop offset="1" stopColor="#ddeaff" />
         </linearGradient>
         <linearGradient id="badge" x1="0" x2=".35" y2="1">
-          <stop stopColor="#88adff" />
-          <stop offset="1" stopColor="#3e54eb" />
+          <stop stopColor="#82dfff" />
+          <stop offset="1" stopColor="#1248f3" />
         </linearGradient>
         <filter id="shadow" x="-70%" y="-70%" width="240%" height="250%">
           <feDropShadow dx="0" dy="7" stdDeviation="7" floodColor="#1852d7" floodOpacity=".29" />
@@ -142,6 +142,12 @@ export function FolderArt() {
           strokeWidth="2"
         />
         <path d="M39 75Q37 65 48 65H172" stroke="#fff" opacity=".52" strokeLinecap="round" />
+        <path
+          d="M41 101Q99 62 181 84L177 116Q175 129 161 129H59Q45 129 43 116Z"
+          fill="url(#rim)"
+          opacity=".21"
+        />
+        <path d="M48 119Q50 125 62 125H156Q171 125 173 115" stroke="#c3eeff" strokeWidth="2" opacity=".7" />
       </g>
       <g filter="url(#shadow)">
         <circle cx="167" cy="111" r="23" fill="url(#badge)" stroke="url(#rim)" strokeWidth="2" />
@@ -172,7 +178,12 @@ const statuses = {
 }
 export function Task({ task: t, act }) {
   const pct = t.status === 'done' ? 100 : Math.min(100, Math.floor((t.bytes * 100) / Math.max(1, t.size)))
-  const Icon = t.kind === 'receive' ? ArrowDownLeft : t.kind === 'sftp' ? ArrowLeftRight : ArrowUpRight
+  const Icon =
+    t.kind === 'receive'
+      ? ArrowDownLeft
+      : ['drive', 'sftp', 'sync', 'localCopy'].includes(t.kind)
+        ? ArrowLeftRight
+        : ArrowUpRight
   const active = ['running', 'waiting', 'paused'].includes(t.status)
   const button = (action, icon, title) => (
     <Button style="flat" icon={icon} title={title} onClick={() => act('task', { id: t.id, action })} />
@@ -188,7 +199,8 @@ export function Task({ task: t, act }) {
             {t.name}
           </b>
           <small className={'status ' + t.status}>
-            {statuses[t.status]} {active ? pct + '%' : ''}
+            {t.kind === 'sync' && t.status === 'done' ? '已写入同步目录' : statuses[t.status]}{' '}
+            {active ? pct + '%' : ''}
           </small>
         </div>
         {active && <progress value={pct} max={100} />}
@@ -242,7 +254,7 @@ export function History({ tasks, act }) {
           <div className="empty">
             <ArrowLeftRight />
             <h3>暂无{statuses[tab]}任务</h3>
-            <small>快传、浏览器分享和 SFTP 的传输进度会在这里显示</small>
+            <small>快传、浏览器分享、Google Drive 和 SFTP 的传输进度会在这里显示</small>
           </div>
         )}
       </section>
